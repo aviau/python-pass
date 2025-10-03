@@ -21,6 +21,7 @@ import os
 import subprocess
 import string
 import re
+import shutil
 
 from .entry_type import EntryType
 
@@ -32,19 +33,25 @@ except ImportError:
     _system_random = random.SystemRandom()
     choice = _system_random.choice
 
-# Find the right gpg binary
-if subprocess.call(
-        ['which', 'gpg2'],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE) == 0:
-    GPG_BIN = 'gpg2'
-elif subprocess.call(
-        ['which', 'gpg'],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE) == 0:
-    GPG_BIN = 'gpg'
-else:
-    raise Exception("Could not find GPG")
+# Find the right gpg binary using shutil.which (Python 3.3+)
+# This is more reliable than calling external 'which' command
+def _find_gpg_binary():
+    """Find the best available GPG binary."""
+    # Try gpg2 first (GnuPG 2.x explicit)
+    gpg2_path = shutil.which('gpg2')
+    if gpg2_path:
+        return gpg2_path
+    
+    # Try gpg (modern systems use 'gpg' for GnuPG 2.x)
+    gpg_path = shutil.which('gpg') 
+    if gpg_path:
+        return gpg_path
+        
+    # Fallback to 'gpg' and let subprocess handle the error
+    # This preserves the original behavior if no GPG is found
+    return 'gpg'
+
+GPG_BIN = _find_gpg_binary()
 
 
 class PasswordStore(object):
@@ -183,17 +190,25 @@ class PasswordStore(object):
         if not os.path.isdir(os.path.dirname(passfile_path)):
             os.makedirs(os.path.dirname(passfile_path))
 
+        # Handle multiple GPG recipients from .gpg-id file
+        gpg_ids = self._get_gpg_id(passfile_path).strip().split('\n')
+        gpg_cmd = [
+            GPG_BIN,
+            '-e',
+            '--batch',
+            '--use-agent',
+            '--no-tty',
+            '--yes',
+            '-o', passfile_path
+        ]
+        # Add each GPG ID as a separate recipient
+        for gpg_id in gpg_ids:
+            gpg_id = gpg_id.strip()
+            if gpg_id:  # Skip empty lines
+                gpg_cmd.extend(['-r', gpg_id])
+        
         gpg = subprocess.Popen(
-            [
-                GPG_BIN,
-                '-e',
-                '-r', self._get_gpg_id(passfile_path),
-                '--batch',
-                '--use-agent',
-                '--no-tty',
-                '--yes',
-                '-o', passfile_path
-            ],
+            gpg_cmd,
             shell=False,
             stdin=subprocess.PIPE
         )
